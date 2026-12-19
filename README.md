@@ -34,7 +34,6 @@ When production bugs happen, engineers often track them in scattered chat thread
 
 
 
-
 ## Tech Stack
 
 - **Frontend:** React 19 (Vite), Axios, custom responsive CSS
