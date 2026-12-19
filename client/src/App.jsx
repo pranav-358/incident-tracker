@@ -6,10 +6,13 @@ import {
   getSummary,
   updateIncident,
 } from "./api/incidentApi";
-import SummaryCards from "./components/SummaryCards";
+import Sidebar from "./components/Sidebar";
+import OverviewView from "./components/OverviewView";
+import KnowledgeBaseView from "./components/KnowledgeBaseView";
 import FilterBar from "./components/FilterBar";
-import IncidentForm from "./components/IncidentForm";
 import IncidentList from "./components/IncidentList";
+import IncidentForm from "./components/IncidentForm";
+import IncidentDetailDrawer from "./components/IncidentDetailDrawer";
 
 const INITIAL_FILTERS = {
   search: "",
@@ -25,46 +28,99 @@ const INITIAL_SUMMARY = {
   criticalOpen: 0,
 };
 
+const PAGE_COPY = {
+  overview: {
+    title: "System Health Overview",
+    subtitle:
+      "Track active production risk, recurring service failures, and resolution velocity.",
+  },
+  queue: {
+    title: "Incident Triage Queue",
+    subtitle:
+      "Filter live bugs, move issues into investigation, and enforce root-cause notes before closing.",
+  },
+  kb: {
+    title: "Fix Knowledge Base",
+    subtitle:
+      "Search verified root causes and fixes from resolved incidents so teammates never debug the same bug twice.",
+  },
+};
+
 function App() {
-  const [incidents, setIncidents] = useState([]);
+  const [activeTab, setActiveTab] = useState("overview");
+  const [allIncidents, setAllIncidents] = useState([]);
+  const [queueIncidents, setQueueIncidents] = useState([]);
   const [summary, setSummary] = useState(INITIAL_SUMMARY);
   const [filters, setFilters] = useState(INITIAL_FILTERS);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [queueLoading, setQueueLoading] = useState(true);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editingIncident, setEditingIncident] = useState(null);
+  const [selectedIncident, setSelectedIncident] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadSummary = useCallback(async () => {
-    const res = await getSummary();
-    setSummary(res.data);
+  // Refresh global dataset (for Overview charts, Knowledge Base, and sidebar badges)
+  const refreshGlobalData = useCallback(async () => {
+    const [allRes, summaryRes] = await Promise.all([
+      getIncidents(),
+      getSummary(),
+    ]);
+    setAllIncidents(allRes.data);
+    setSummary(summaryRes.data);
   }, []);
 
-  const loadIncidents = useCallback(async (activeFilters) => {
+  // Refresh server-filtered queue list
+  const refreshQueueData = useCallback(async (activeFilters) => {
     const res = await getIncidents(activeFilters);
-    setIncidents(res.data);
+    setQueueIncidents(res.data);
   }, []);
 
-  // Fetch filtered incidents (short 250ms debounce avoids firing an API call on every keystroke)
+  // Initial load for Overview + Knowledge Base
   useEffect(() => {
     let ignore = false;
 
-    const timer = setTimeout(async () => {
+    const loadInitial = async () => {
       try {
-        setLoading(true);
+        setInitialLoading(true);
         setError("");
-        const [incidentsRes, summaryRes] = await Promise.all([
-          getIncidents(filters),
+        const [allRes, summaryRes] = await Promise.all([
+          getIncidents(),
           getSummary(),
         ]);
         if (!ignore) {
-          setIncidents(incidentsRes.data);
+          setAllIncidents(allRes.data);
           setSummary(summaryRes.data);
         }
       } catch (err) {
         if (!ignore) setError(err.message);
       } finally {
-        if (!ignore) setLoading(false);
+        if (!ignore) setInitialLoading(false);
+      }
+    };
+
+    loadInitial();
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  // Debounced server-side query for the Incident Queue tab
+  useEffect(() => {
+    let ignore = false;
+
+    const timer = setTimeout(async () => {
+      try {
+        setQueueLoading(true);
+        setError("");
+        const res = await getIncidents(filters);
+        if (!ignore) {
+          setQueueIncidents(res.data);
+        }
+      } catch (err) {
+        if (!ignore) setError(err.message);
+      } finally {
+        if (!ignore) setQueueLoading(false);
       }
     }, 250);
 
@@ -88,9 +144,9 @@ function App() {
   };
 
   const openEditForm = (incident) => {
+    setSelectedIncident(null);
     setEditingIncident(incident);
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const closeForm = () => {
@@ -106,10 +162,25 @@ function App() {
       } else {
         await createIncident(payload);
       }
-      await Promise.all([loadIncidents(filters), loadSummary()]);
+      await Promise.all([refreshGlobalData(), refreshQueueData(filters)]);
       closeForm();
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleQuickInvestigate = async (incident) => {
+    try {
+      setError("");
+      const updated = await updateIncident(incident._id, {
+        status: "Investigating",
+      });
+      await Promise.all([refreshGlobalData(), refreshQueueData(filters)]);
+      if (selectedIncident && selectedIncident._id === incident._id) {
+        setSelectedIncident(updated.data);
+      }
+    } catch (err) {
+      setError(err.message);
     }
   };
 
@@ -122,56 +193,109 @@ function App() {
     try {
       setError("");
       await deleteIncident(incident._id);
-      await Promise.all([loadIncidents(filters), loadSummary()]);
+      if (selectedIncident && selectedIncident._id === incident._id) {
+        setSelectedIncident(null);
+      }
+      await Promise.all([refreshGlobalData(), refreshQueueData(filters)]);
     } catch (err) {
       setError(err.message);
     }
   };
 
+  const pageMeta = PAGE_COPY[activeTab];
+
   return (
-    <main className="app-container">
-      <header className="app-header">
-        <div>
-          <h1>Incident & Bug Triage Tracker</h1>
-          <p>Log production issues, track resolution notes, and map fixes to GitHub.</p>
-        </div>
+    <div className="app-shell">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        counts={{
+          active: summary.open + summary.investigating,
+          resolved: summary.resolved,
+        }}
+        onOpenCreate={openCreateForm}
+      />
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={openCreateForm}
-        >
-          + Report Incident
-        </button>
-      </header>
+      <main className="main-content">
+        <header className="page-header">
+          <div>
+            <h1>{pageMeta.title}</h1>
+            <p>{pageMeta.subtitle}</p>
+          </div>
 
-      {error && <div className="alert-error">{error}</div>}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={openCreateForm}
+          >
+            + Report Incident
+          </button>
+        </header>
 
-      <SummaryCards summary={summary} />
+        {error && <div className="alert-error">{error}</div>}
 
-      {showForm && (
+        {activeTab === "overview" && (
+          <OverviewView
+            summary={summary}
+            incidents={allIncidents}
+            loading={initialLoading}
+            onSelectIncident={setSelectedIncident}
+            onSelectTab={setActiveTab}
+            onOpenCreate={openCreateForm}
+          />
+        )}
+
+        {activeTab === "queue" && (
+          <>
+            <FilterBar
+              filters={filters}
+              onChange={handleFilterChange}
+              onReset={handleResetFilters}
+            />
+            <IncidentList
+              incidents={queueIncidents}
+              loading={queueLoading}
+              onSelect={setSelectedIncident}
+              onQuickInvestigate={handleQuickInvestigate}
+              onEdit={openEditForm}
+              onDelete={handleDelete}
+            />
+          </>
+        )}
+
+        {activeTab === "kb" && (
+          <KnowledgeBaseView
+            incidents={allIncidents}
+            loading={initialLoading}
+            onSelectIncident={setSelectedIncident}
+          />
+        )}
+      </main>
+
+            {showForm && (
         <IncidentForm
           key={editingIncident ? editingIncident._id : "new"}
           initialData={editingIncident}
+          existingIncidents={allIncidents}
+          onViewSimilar={(incident) => {
+            closeForm();
+            setSelectedIncident(incident);
+          }}
           onSubmit={handleFormSubmit}
           onCancel={closeForm}
           submitting={submitting}
         />
       )}
 
-      <FilterBar
-        filters={filters}
-        onChange={handleFilterChange}
-        onReset={handleResetFilters}
-      />
 
-      <IncidentList
-        incidents={incidents}
-        loading={loading}
+      <IncidentDetailDrawer
+        incident={selectedIncident}
+        onClose={() => setSelectedIncident(null)}
+        onQuickInvestigate={handleQuickInvestigate}
         onEdit={openEditForm}
         onDelete={handleDelete}
       />
-    </main>
+    </div>
   );
 }
 
